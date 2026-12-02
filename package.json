@@ -1,0 +1,95 @@
+{
+  "name": "tokencharts",
+  "version": "0.1.0",
+  "description": "React charts for LLM token usage and cost: token stacks, spend over time, cost by model, budget gauge, context window, latency percentiles, cache savings, and more. Zero chart-library dependencies.",
+  "main": "./dist/index.cjs",
+  "scripts": {
+    "build": "tsup && cp src/styles.css dist/styles.css",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "screenshots": "tsx scripts/screenshot.ts",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
+    "build:site": "tsx scripts/build-site.ts",
+    "readme": "tsx scripts/readme.ts"
+  },
+  "keywords": [
+    "llm",
+    "tokens",
+    "cost",
+    "openai",
+    "anthropic",
+    "gemini",
+    "usage",
+    "charts",
+    "react",
+    "dashboard",
+    "observability",
+    "ai"
+  ],
+  "author": "Himanshu Bhardwaj",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "playwright": "^1.65.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "type": "module",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./core": {
+      "import": {
+        "types": "./dist/core.d.ts",
+        "default": "./dist/core.js"
+      },
+      "require": {
+        "types": "./dist/core.d.cts",
+        "default": "./dist/core.cjs"
+      }
+    },
+    "./styles.css": "./dist/styles.css",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "*.css"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bhardwajhimanshu2515/tokencharts.git"
+  },
+  "peerDependencies": {
+    "react": ">=17"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "typesVersions": {
+    "*": {
+      "core": [
+        "./dist/core.d.ts"
+      ]
+    }
+  },
+  "homepage": "https://bhardwajhimanshu2515.github.io/tokencharts/"
+}
