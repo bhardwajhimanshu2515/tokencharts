@@ -1,7 +1,7 @@
 {
   "name": "tokencharts",
-  "version": "0.1.0",
-  "description": "React charts for LLM token usage and cost: token stacks, spend over time, cost by model, budget gauge, context window, latency percentiles, cache savings, and more. Zero chart-library dependencies.",
+  "version": "0.2.0",
+  "description": "React charts for LLM token usage and cost: token stacks, spend over time, cost by model, budgets, agent-run waterfalls, what-if cost simulation, spike detection, wasted spend, live usage, OpenTelemetry import and more. Zero chart-library dependencies.",
   "main": "./dist/index.cjs",
   "scripts": {
     "build": "tsup && cp src/styles.css dist/styles.css",
@@ -24,7 +24,12 @@
     "react",
     "dashboard",
     "observability",
-    "ai"
+    "ai",
+    "opentelemetry",
+    "agents",
+    "tracing",
+    "sankey",
+    "treemap"
   ],
   "author": "Himanshu Bhardwaj",
   "license": "MIT",

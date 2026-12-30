@@ -17,8 +17,14 @@ export { CacheEfficiencyChart, type CacheEfficiencyChartProps } from "./charts/C
 export { UsageHeatmap, type UsageHeatmapProps } from "./charts/UsageHeatmap";
 export { Sparkline, type SparklineProps } from "./charts/Sparkline";
 export { UsageSummary, type UsageSummaryProps, type SummaryMetric } from "./charts/UsageSummary";
-export { UsageDashboard, type UsageDashboardProps } from "./charts/UsageDashboard";
+export { UsageDashboard, type UsageDashboardProps, type DashboardFilter } from "./charts/UsageDashboard";
+export { TraceWaterfall, type TraceWaterfallProps, SPAN_KIND_COLOR } from "./charts/TraceWaterfall";
+export { CostSimulatorChart, type CostSimulatorChartProps } from "./charts/CostSimulatorChart";
+export { CostTreemap, type CostTreemapProps, squarify } from "./charts/CostTreemap";
+export { CostFlowChart, type CostFlowChartProps, type FlowLevel } from "./charts/CostFlowChart";
+export { WasteChart, type WasteChartProps, WASTE_COLOR } from "./charts/WasteChart";
+export { LiveUsageChart, type LiveUsageChartProps, useLiveUsage } from "./charts/LiveUsageChart";
 
 export type { BaseChartProps } from "./internal/Frame";
-export type { DataProps, TimeProps, CurrencyProps } from "./charts/common";
+export type { DataProps, TimeProps, CurrencyProps, MarkProps, Annotation } from "./charts/common";
 export { series as seriesColor, TOKEN_KIND_COLOR, TOKEN_KIND_LABEL } from "./internal/theme";

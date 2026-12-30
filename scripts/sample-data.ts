@@ -1,4 +1,5 @@
 import type { PricingTable, UsageRecord } from "../src/core/types";
+import type { TraceSpan } from "../src/core/trace";
 
 /**
  * Deterministic fake usage for docs and screenshots.
@@ -33,7 +34,7 @@ const MODELS = [
 const TEAMS = ["support-bot", "search", "code-review", "summaries"];
 
 /** ~`perDay` calls a day for `days` days ending on `end` (UTC). Usage grows over the period. */
-export function makeRecords({ days = 30, perDay = 60, end = Date.UTC(2026, 11, 1), seed = 7 } = {}): UsageRecord[] {
+export function makeRecords({ days = 30, perDay = 60, end = Date.UTC(2026, 11, 1), seed = 7, incident = false, outcomes = false } = {}): UsageRecord[] {
   const r = rng(seed);
   const out: UsageRecord[] = [];
   const lognorm = (mean: number) => mean * Math.exp((r() + r() + r() - 1.5) * 1.1);
@@ -65,5 +66,57 @@ export function makeRecords({ days = 30, perDay = 60, end = Date.UTC(2026, 11, 1
       });
     }
   }
+  if (incident) {
+    // a runaway batch job: a burst of long gpt-4.1 calls on one day
+    const day = end - 9 * 86_400_000;
+    for (let i = 0; i < perDay * 1.6; i++) {
+      const cachedInput = Math.round(lognorm(4000));
+      out.push({
+        timestamp: day + 13 * 3_600_000 + Math.floor(r() * 4 * 3_600_000),
+        model: "gpt-4.1",
+        usage: { input: Math.round(lognorm(24000)), cachedInput, cacheWrite: 0, output: Math.round(lognorm(1800)), reasoning: 0 },
+        latencyMs: Math.round(lognorm(9000)),
+        ttftMs: Math.round(lognorm(900)),
+        tags: { team: "summaries", user: "batch-job" },
+      });
+    }
+  }
+  if (outcomes) {
+    // separate stream so the rest of the data stays identical
+    const o = rng(seed + 101);
+    const extra: UsageRecord[] = [];
+    for (const rec of out) {
+      const x = o();
+      if (x < 0.018) {
+        rec.status = "error";
+        rec.usage = { ...rec.usage, output: Math.round(rec.usage.output * 0.2), reasoning: 0 };
+        extra.push({ ...rec, timestamp: Number(rec.timestamp) + 4000, status: "ok", attempt: 2 });
+      } else if (x < 0.04) rec.status = "truncated";
+      else if (x < 0.052) {
+        rec.status = "cancelled";
+        rec.usage = { ...rec.usage, output: Math.round(rec.usage.output * 0.4) };
+      }
+    }
+    out.push(...extra);
+  }
   return out.sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+}
+
+/** A realistic support-agent run: plan, retrieve, call tools, retry, answer. */
+export function makeTrace(start = Date.UTC(2026, 10, 28, 14, 3, 12)): TraceSpan[] {
+  const t = (ms: number) => start + ms;
+  const u = (input: number, cachedInput: number, output: number, reasoning = 0, cacheWrite = 0) => ({ input, cachedInput, cacheWrite, output, reasoning });
+  return [
+    { id: "run", name: "support-agent", kind: "agent", start: t(0), end: t(21_400) },
+    { id: "plan", parentId: "run", name: "plan", model: "claude-sonnet-4", usage: u(1_800, 9_400, 620, 0, 2_100), start: t(120), end: t(3_900), ttftMs: 820 },
+    { id: "kb", parentId: "run", name: "search_knowledge_base", kind: "retrieval", start: t(3_950), end: t(4_700) },
+    { id: "rerank", parentId: "run", name: "rerank", model: "gpt-4.1-mini", usage: u(6_200, 0, 180), start: t(4_720), end: t(5_900), ttftMs: 410 },
+    { id: "orders", parentId: "run", name: "lookup_order", kind: "agent", start: t(5_950), end: t(12_600) },
+    { id: "o1", parentId: "orders", name: "choose tool", model: "gpt-4.1", usage: u(3_100, 2_400, 140), start: t(6_000), end: t(7_400), ttftMs: 560 },
+    { id: "o2", parentId: "orders", name: "orders_api.get", kind: "tool", start: t(7_420), end: t(9_800), status: "error" },
+    { id: "o3", parentId: "orders", name: "orders_api.get (retry)", kind: "tool", start: t(9_850), end: t(10_900) },
+    { id: "o4", parentId: "orders", name: "summarize order", model: "gpt-4.1-mini", usage: u(4_800, 0, 260), start: t(10_950), end: t(12_550), ttftMs: 380 },
+    { id: "policy", parentId: "run", name: "check refund policy", model: "o4-mini", usage: u(5_400, 1_200, 310, 3_900), start: t(12_650), end: t(17_800), ttftMs: 3_900 },
+    { id: "answer", parentId: "run", name: "draft answer", model: "claude-sonnet-4", usage: u(2_300, 11_500, 840), start: t(17_850), end: t(21_300), ttftMs: 700 },
+  ];
 }

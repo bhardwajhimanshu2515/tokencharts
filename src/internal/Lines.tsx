@@ -1,6 +1,7 @@
 import * as React from "react";
 import { HoverBands, leftMarginFor, textWidth, XLabels, YGrid } from "./axes";
-import { Empty, Frame, TipRow, TipTitle, type BaseChartProps, type LegendItem } from "./Frame";
+import { Empty, Frame, TipRow, TipTitle, useHidden, type BaseChartProps, type LegendItem } from "./Frame";
+import { MarkerGlyph, markerTip, type Marker } from "./marks";
 import { useIndexHover } from "./hooks";
 import { linearScale, thinIndices } from "./scale";
 import { linePath } from "./shapes";
@@ -26,20 +27,27 @@ export interface LinesProps extends BaseChartProps {
   extraTip?: (i: number) => React.ReactNode;
   /** Horizontal reference line, e.g. an SLO. */
   reference?: { value: number; label: string };
+  /** Spike flags and notes. */
+  markers?: Marker[];
 }
 
 /** Multi-series line chart with a crosshair tooltip and end labels (≤ 4 series). */
-export function Lines(p: LinesProps) {
-  const height = p.height ?? 240;
-  const n = p.categories.length;
+export function Lines(props: LinesProps) {
+  const height = props.height ?? 240;
+  const n = props.categories.length;
   const { index, setIndex, svgProps } = useIndexHover(n);
-  const legend: LegendItem[] = p.series.length > 1 ? p.series.map((s) => ({ label: s.label, color: s.color, kind: s.dashed ? "dashed" : "line" })) : [];
+  const [hidden, toggle] = useHidden(props.series.map((s) => s.key));
+  const legend: LegendItem[] =
+    props.series.length > 1 ? props.series.map((s) => ({ key: s.key, label: s.label, color: s.color, kind: s.dashed ? "dashed" : "line" })) : [];
+  const p = { ...props, series: props.series.filter((s) => !hidden.has(s.key)) };
   const directLabels = p.series.length > 1 && p.series.length <= 4;
 
   return (
     <Frame
       {...p}
       legend={legend}
+      hidden={hidden}
+      onToggle={props.series.length > 1 ? toggle : undefined}
       defaultAria={p.defaultAria}
       table={{
         columns: ["Period", ...p.series.map((s) => s.label)],
@@ -49,7 +57,8 @@ export function Lines(p: LinesProps) {
       {(width) => {
         const all = p.series.flatMap((s) => s.values.filter(Number.isFinite));
         if (!n || !all.length) return <Empty width={width} height={height} />;
-        const y = linearScale([0, Math.max(...all, p.reference?.value ?? 0) || 1], [height - 24, 10], true, 4);
+        const top = (p.markers ?? []).some((m) => m.kind === "note") ? 18 : 10;
+        const y = linearScale([0, Math.max(...all, p.reference?.value ?? 0) || 1], [height - 24, top], true, 4);
         const fmtAxis = p.axisFormat ?? p.format;
         const left = leftMarginFor(y.ticks.map(fmtAxis));
         const endLabelW = directLabels ? Math.max(...p.series.map((s) => textWidth(s.label, 11))) + 14 : 0;
@@ -113,6 +122,11 @@ export function Lines(p: LinesProps) {
                   if (li < 0) return null;
                   return <circle cx={x(li)} cy={y(s.values[li]!)} r={4} fill={s.color} stroke={ink.surface} strokeWidth={2} />;
                 })()}
+              {(p.markers ?? []).map((m, k) => {
+                if (m.index < 0 || m.index >= n) return null;
+                const tops = p.series.map((s) => s.values[m.index]!).filter(Number.isFinite);
+                return <MarkerGlyph key={k} m={m} x={x(m.index)} yTop={tops.length ? y(Math.max(...tops)) : height - 24} height={height - 24} />;
+              })}
               <XLabels items={labelIdx.map((i) => ({ x: x(i), label: p.axisLabels[i]! }))} y={height - 6} />
               {hovered != null && (
                 <g aria-hidden>
@@ -133,6 +147,12 @@ export function Lines(p: LinesProps) {
                   <TipRow key={s.key} color={s.color} kind={s.dashed ? "dashed" : "line"} label={s.label} value={Number.isFinite(s.values[hovered]!) ? p.format(s.values[hovered]!) : "—"} />
                 ))}
                 {p.extraTip?.(hovered)}
+                {(p.markers ?? [])
+                  .filter((m) => m.index === hovered)
+                  .map((m, k) => {
+                    const t = markerTip(m);
+                    return <TipRow key={k} color={t.color} label={t.label} value={t.value} />;
+                  })}
               </TooltipAt>
             )}
           </>

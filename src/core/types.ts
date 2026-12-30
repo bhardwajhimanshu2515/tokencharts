@@ -58,7 +58,17 @@ export interface UsageRecord {
   requests?: number;
   /** Anything you group by: user, team, feature, api key, provider… */
   tags?: Record<string, string>;
+  /**
+   * How the call ended. Anything other than `"ok"` counts as wasted spend:
+   * `"error"` (failed but billed), `"cancelled"` (user or client aborted),
+   * `"truncated"` (stopped at the max-token limit). Default `"ok"`.
+   */
+  status?: CallStatus;
+  /** Attempt number when calls are retried: 1 = first try, 2+ = retry. Default 1. */
+  attempt?: number;
 }
+
+export type CallStatus = "ok" | "error" | "cancelled" | "truncated";
 
 export interface CostBreakdown {
   input: number;

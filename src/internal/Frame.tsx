@@ -42,6 +42,10 @@ export interface LegendItem {
   color: string;
   /** "swatch" (default) for fills, "line" for line series, "dashed" for projections/limits. */
   kind?: "swatch" | "line" | "dashed";
+  /** Stable id for toggling (defaults to the label). */
+  key?: string;
+  /** Set false for items that can't be hidden (reference lines). */
+  toggle?: boolean;
 }
 
 export interface TooltipState {
@@ -63,6 +67,9 @@ interface FrameProps extends BaseChartProps {
   defaultAria: string;
   /** Extra content rendered above the plot (e.g. a hero figure). */
   header?: React.ReactNode;
+  /** Clickable legend: hidden keys and the toggle handler. */
+  hidden?: ReadonlySet<string>;
+  onToggle?: (key: string) => void;
 }
 
 const srOnly: React.CSSProperties = {
@@ -109,7 +116,7 @@ export function Frame(props: FrameProps) {
         </figcaption>
       )}
       {props.header}
-      {!props.hideLegend && props.legend && props.legend.length > 0 && <Legend items={props.legend} />}
+      {!props.hideLegend && props.legend && props.legend.length > 0 && <Legend items={props.legend} hidden={props.hidden} onToggle={props.onToggle} />}
       <div role="img" aria-label={label} aria-describedby={props.table ? `${id}-d` : undefined} style={{ position: "relative" }}>
         {props.children(width)}
         {props.tooltip && <Tooltip {...props.tooltip} width={width} />}
@@ -142,20 +149,58 @@ export function Frame(props: FrameProps) {
   );
 }
 
-export function Legend({ items }: { items: LegendItem[] }) {
+export function Legend({ items, hidden, onToggle }: { items: LegendItem[]; hidden?: ReadonlySet<string>; onToggle?: (key: string) => void }) {
   return (
     <ul
       className="tc-legend"
       style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", listStyle: "none", padding: 0, margin: "0 0 8px", fontSize: 12, color: ink.secondary }}
     >
-      {items.map((it) => (
-        <li key={it.label} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <Key color={it.color} kind={it.kind} />
-          {it.label}
-        </li>
-      ))}
+      {items.map((it) => {
+        const key = it.key ?? it.label;
+        const off = hidden?.has(key) ?? false;
+        const body = (
+          <>
+            <Key color={off ? ink.axis : it.color} kind={it.kind} />
+            <span style={{ textDecoration: off ? "line-through" : undefined }}>{it.label}</span>
+          </>
+        );
+        return (
+          <li key={key} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {onToggle && it.toggle !== false ? (
+              <button
+                type="button"
+                className="tc-legend-toggle"
+                aria-pressed={!off}
+                title={off ? `Show ${it.label}` : `Hide ${it.label}`}
+                onClick={() => onToggle(key)}
+                style={{ all: "unset", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, opacity: off ? 0.6 : 1 }}
+              >
+                {body}
+              </button>
+            ) : (
+              body
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
+}
+
+/** Hidden-series state for clickable legends; never hides the last visible series. */
+export function useHidden(keys: string[]): [Set<string>, (key: string) => void] {
+  const [hidden, setHidden] = React.useState<Set<string>>(() => new Set());
+  const toggle = React.useCallback(
+    (key: string) =>
+      setHidden((h) => {
+        const next = new Set(h);
+        if (next.has(key)) next.delete(key);
+        else if (keys.filter((k) => !next.has(k)).length > 1) next.add(key);
+        return next;
+      }),
+    [keys.join("\u0000")],
+  );
+  return [hidden, toggle];
 }
 
 export function Key({ color, kind = "swatch" }: { color: string; kind?: LegendItem["kind"] }) {

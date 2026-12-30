@@ -8,9 +8,9 @@ import { linearScale, thinIndices } from "../internal/scale";
 import { areaPath, linePath } from "../internal/shapes";
 import { StackedColumns, TooltipAt } from "../internal/StackedColumns";
 import { colorScale, ink, series as seriesColor, status } from "../internal/theme";
-import { axisTimeLabel, timeLabel, type CurrencyProps, type DataProps, type TimeProps } from "./common";
+import { axisTimeLabel, timeLabel, timeMarks, type CurrencyProps, type DataProps, type MarkProps, type TimeProps } from "./common";
 
-export interface CostOverTimeChartProps extends BaseChartProps, DataProps, TimeProps, CurrencyProps {
+export interface CostOverTimeChartProps extends BaseChartProps, DataProps, TimeProps, CurrencyProps, MarkProps {
   /** Split each bar by model (or a tag such as `"tag:team"`). Ignored when `cumulative`. */
   stackBy?: GroupKey;
   /** Max stacked groups before folding the rest into "Other" (max 8). */
@@ -34,9 +34,18 @@ export interface CostOverTimeChartProps extends BaseChartProps, DataProps, TimeP
  */
 export function CostOverTimeChart(props: CostOverTimeChartProps) {
   if (props.cumulative) return <CumulativeCost {...props} />;
-  const { data, pricing, granularity = "day", start, end, stackBy, limit = 8, colors, currency, locale, formatTime, budget, ...rest } = props;
+  const {
+    data, pricing, granularity = "day", start, end, stackBy, limit = 8, colors, currency, locale, formatTime, budget,
+    annotations, spikes, previous, previousLabel, onRangeSelect, selectedRange, ...rest
+  } = props;
   const fmt = (v: number) => formatCost(v, { currency, locale });
   const buckets = bucketByTime(data, { granularity, pricing, start, end });
+  const marks = timeMarks(
+    buckets.map((b) => b.start),
+    granularity,
+    { data, pricing, metric: "cost", format: fmt, start, end, annotations, spikes, previous, previousLabel, onRangeSelect, selectedRange,
+      previousValues: (prev) => bucketByTime(prev, { granularity, pricing }).map((b) => b.cost) },
+  );
   const categories = buckets.map((b) => (formatTime ? formatTime(b.start) : timeLabel(b.start, granularity)));
   const axisLabels = buckets.map((b) => (formatTime ? formatTime(b.start) : axisTimeLabel(b.start, granularity)));
 
@@ -74,17 +83,27 @@ export function CostOverTimeChart(props: CostOverTimeChartProps) {
       totalLabel="Total"
       reference={budget != null ? { value: budget, label: `Budget ${fmt(budget)}` } : undefined}
       extraTip={(i) => <TipRow label="Requests" value={buckets[i]!.requests.toLocaleString("en-US")} />}
+      markers={marks.markers}
+      overlay={marks.overlay}
+      onRangeSelect={marks.onRangeSelect}
+      selected={marks.selected}
     />
   );
 }
 
 function CumulativeCost(props: CostOverTimeChartProps) {
-  const { data, pricing, granularity = "day", start, end, budget, periodEnd, currency, locale, formatTime, ...rest } = props;
+  const {
+    data, pricing, granularity = "day", start, end, budget, periodEnd, currency, locale, formatTime,
+    annotations: _a, spikes: _s, previous, previousLabel = "Previous period", onRangeSelect: _o, selectedRange: _r, stackBy: _b, limit: _l, colors: _c,
+    ...rest
+  } = props;
   const fmt = (v: number) => formatCost(v, { currency, locale });
   const height = rest.height ?? 260;
   const buckets = bucketByTime(data, { granularity, pricing, start, end });
   let run = 0;
   const cum = buckets.map((b) => (run += b.cost));
+  let prevRun = 0;
+  const prevCum = previous ? bucketByTime(previous, { granularity, pricing }).map((b) => (prevRun += b.cost)) : undefined;
   const lastStart = buckets[buckets.length - 1]?.start;
   const periodStart = buckets[0]?.start;
   const pEnd = periodEnd != null ? toDate(periodEnd) : undefined;
@@ -95,6 +114,7 @@ function CumulativeCost(props: CostOverTimeChartProps) {
 
   const legend: LegendItem[] = [{ label: "Spend to date", color: seriesColor(0), kind: "line" }];
   if (proj) legend.push({ label: "Forecast", color: seriesColor(0), kind: "dashed" });
+  if (prevCum) legend.push({ label: previousLabel, color: ink.secondary, kind: "dashed" });
   if (budget != null) legend.push({ label: "Budget", color: ink.primary, kind: "dashed" });
 
   return (
@@ -111,7 +131,8 @@ function CumulativeCost(props: CostOverTimeChartProps) {
         if (!buckets.length) return <Empty width={width} height={height} />;
         const t0 = periodStart!.getTime();
         const tEnd = Math.max(lastEnd!.getTime(), pEnd?.getTime() ?? 0);
-        const maxV = Math.max(run, proj?.projected ?? 0, budget ?? 0);
+        const prevShown = prevCum?.slice(0, Math.max(buckets.length, 0)) ?? [];
+        const maxV = Math.max(run, proj?.projected ?? 0, budget ?? 0, ...prevShown);
         const y = linearScale([0, maxV || 1], [height - 24, 10], true, 4);
         const axisFmt = (v: number) => formatCost(v, { currency, locale }).replace(/\.00$/, "");
         const left = leftMarginFor(y.ticks.map(axisFmt));
@@ -130,6 +151,16 @@ function CumulativeCost(props: CostOverTimeChartProps) {
             <svg width={width} height={height} {...svgProps}>
               <YGrid y={y} x0={left} x1={width - right} format={axisFmt} />
               <path d={areaPath(pts, y(0))} fill={seriesColor(0)} opacity={0.1} />
+              {prevShown.length > 0 && (
+                <path
+                  aria-hidden
+                  d={linePath([[xs(t0), y(0)], ...prevShown.map((v, i) => [xs(nextBucket(buckets[i]!.start, granularity).getTime()), y(v)] as [number, number])])}
+                  fill="none"
+                  stroke={ink.secondary}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                />
+              )}
               <path d={linePath(pts)} fill="none" stroke={seriesColor(0)} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
               {proj && pEnd && (
                 <path
@@ -186,6 +217,7 @@ function CumulativeCost(props: CostOverTimeChartProps) {
                 <TipTitle>{timeLabel(buckets[hovered]!.start, granularity)}</TipTitle>
                 <TipRow label="Spend this period" value={fmt(buckets[hovered]!.cost)} />
                 <TipRow color={seriesColor(0)} kind="line" label="Spend to date" value={fmt(cum[hovered]!)} />
+                {prevCum?.[hovered] != null && <TipRow color={ink.secondary} kind="dashed" label={previousLabel} value={fmt(prevCum[hovered]!)} />}
                 {budget != null && <TipRow label="Budget used" value={`${Math.round((cum[hovered]! / budget) * 100)}%`} />}
               </TooltipAt>
             )}

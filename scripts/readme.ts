@@ -91,10 +91,56 @@ const PROPS: Record<string, Array<[string, string]>> = {
     ["values", "Numbers to plot"],
     ["width, height, color, area", "Appearance"],
   ],
+  "trace-waterfall": [
+    ["spans", "`TraceSpan[]`: `{ id, parentId?, name, kind?, start, end, model?, usage?, cost?, status?, ttftMs? }`"],
+    ["pricing", "Prices for LLM spans without their own `cost`"],
+    ["highlightMostExpensive", "Mark the priciest step in red (default true)"],
+    ["onSpanClick", "Called with the span when a row is clicked"],
+  ],
+  "cost-simulator": [
+    ["scenarios", "`{ label, switchModel?, share?, cacheHitRate?, outputScale?, pricing?, filter? }[]`"],
+    ["baselineLabel", 'Label of the actual-spend bar (default "Current")'],
+  ],
+  "cost-spikes": [
+    ["spikes", "`true` or `{ threshold, window, minRatio, by }`: flag unusual jumps and name the model (or tag) behind them"],
+    ["annotations", "`{ at, label, color? }[]`: notes on the time axis"],
+    ["previous, previousLabel", "Dashed line for a comparison period, aligned bucket by bucket"],
+    ["onRangeSelect, selectedRange", "Drag to select a range; highlight one (also on `TokenUsageChart`)"],
+  ],
+  "cost-treemap": [
+    ["by", 'One key or two for nested boxes, e.g. `["tag:team", "model"]`'],
+    ["metric", "`cost` (default) or `tokens`"],
+    ["onSelect", "Called with the group keys of a clicked box"],
+  ],
+  "cost-flow": [
+    ["levels", 'Columns left to right: group keys, with `"tokenKind"` allowed as the last one'],
+    ["limit", "Max nodes per column before “Other” (default 7)"],
+  ],
+  "period-compare": [
+    ["previous", "Records for the comparison period; adds a change per bar"],
+    ["onSelect, selected", "Click a bar to filter; highlight one"],
+  ],
+  waste: [
+    ["data, pricing", "Records with `status` (`ok` `error` `cancelled` `truncated`) and optional `attempt`"],
+    ["labels", 'Rename reasons, e.g. `{ truncated: "Hit max_tokens" }`'],
+  ],
+  throughput: [
+    ["metric", '`"throughput"`: (output + reasoning tokens) ÷ (latency − TTFT)'],
+    ["percentiles", "Default `[50, 10]` for throughput"],
+  ],
+  live: [
+    ["windowMs, bucketMs", "History shown and bar size (default 5 min, 10 s)"],
+    ["metric", "`tokens` (stacked by type), `cost` or `requests`"],
+    ["now, paused", "Freeze or stop the clock"],
+    ["useLiveUsage({ windowMs, max })", "Hook that keeps a rolling window: `{ records, push, clear }`"],
+  ],
   dashboard: [
     ["data, pricing, previous", "As above"],
     ["budget", "`{ amount, periodStart, periodEnd, now? }` adds the gauge"],
     ["granularity", "Bucket size for the time charts"],
+    ["interactive", "Linked zoom and filtering (default true)"],
+    ["filter, onFilterChange", "Control the `{ range, model }` filter yourself, e.g. to sync it with the URL"],
+    ["annotations, spikes", "Notes on the time charts; spike flags on Spend (default on)"],
   ],
 };
 
@@ -130,10 +176,11 @@ const readme = `# tokencharts
 
 **React charts for LLM token usage and cost.**
 
-Token stacks, spend over time, cost by model, budgets, context windows, rate limits, prompt-cache savings, latency percentiles and more. Pass in the \`usage\` object you already get back from OpenAI, Anthropic, Gemini, Bedrock or the Vercel AI SDK.
+Token stacks, spend over time, cost by model, budgets, context windows, rate limits, prompt-cache savings, latency percentiles, agent-run waterfalls, "what if" cost simulations, spike detection and more. Pass in the \`usage\` object you already get back from OpenAI, Anthropic, Gemini, Bedrock or the Vercel AI SDK, or your OpenTelemetry traces.
 
 - **Made for LLM data.** Splits fresh input, cache reads, cache writes, output and reasoning tokens correctly for every provider. You no longer have to remember which totals include what.
-- **Cost math included.** Per-model pricing with prefix matching, cache savings, unit cost, spend forecasts and budget burn.
+- **Cost math included.** Per-model pricing with prefix matching, cache savings, unit cost, spend forecasts, budget burn, wasted spend and "what if" scenarios.
+- **Linked and interactive.** Drag to zoom, click to filter, toggle series, flag spikes, annotate deploys, compare with last period.
 - **No chart library.** Plain SVG + React. Works with SSR, Next.js App Router, light and dark mode, keyboard and screen readers.
 - **Framework-free core.** All the data helpers live in \`tokencharts/core\` with zero dependencies, for use on the server or in other UI libraries.
 
@@ -198,6 +245,8 @@ interface UsageRecord {
   ttftMs?: number;              // time to first token
   requests?: number;            // if one record is a pre-aggregated bucket (default 1)
   tags?: Record<string, string>; // anything to group by: team, user, feature, api key…
+  status?: "ok" | "error" | "cancelled" | "truncated"; // for WasteChart (default "ok")
+  attempt?: number;             // 2+ for retries
 }
 
 interface TokenUsage {          // non-overlapping parts: they add up to the total
@@ -224,6 +273,19 @@ normalizeUsage(bedrockConverse.usage);        // inputTokens, cacheReadInputToke
 normalizeUsage(aiSdkResult.usage);            // AI SDK v5 flat fields and v6+ inputTokenDetails / outputTokenDetails
 \`\`\`
 
+### From OpenTelemetry: \`fromOtelSpans\` and \`fromOtelTrace\`
+
+Already tracing LLM calls with OpenTelemetry (or a tool built on it, such as OpenLLMetry, OpenInference, Langfuse, Laminar or Arize)? Point tokencharts at the spans. It reads the GenAI semantic conventions (\`gen_ai.usage.*\`, including the cache and reasoning counts and the older \`prompt_tokens\` names) and OpenInference (\`llm.token_count.*\`), from an OTLP/JSON export, OTLP spans, OpenTelemetry JS \`ReadableSpan\`s or plain objects.
+
+\`\`\`ts
+import { fromOtelSpans, fromOtelTrace } from "tokencharts";
+
+const records = fromOtelSpans(otlpJson);           // every LLM call → UsageRecord[]
+const spans = fromOtelTrace(otlpJson, { traceId }); // one run, tools and agents included → <TraceWaterfall>
+\`\`\`
+
+Input totals are split into fresh input, cache reads and cache writes. Errors become \`status: "error"\`, a \`length\` finish reason becomes \`"truncated"\`, and the provider, operation, agent and service name become tags.
+
 All time bucketing is in **UTC**, matching provider dashboards.
 
 ## Charts
@@ -249,6 +311,12 @@ Everything the charts use is exported, from \`tokencharts\` or dependency-free f
 | \`filterRange(records, { start, end })\` | Records in a time range |
 | \`projectSpend(spent, periodStart, periodEnd, now)\` | Straight-line end-of-period forecast |
 | \`percentile(values, p)\` / \`histogram(values, bins, { log })\` | Distribution helpers |
+| \`detectSpikes(records, { granularity, metric, by })\` / \`findSpikes(values)\` | Unusual jumps (robust z-score) and the model or tag behind each |
+| \`simulateCost(records, pricing, scenario)\` | Re-price real traffic: switch models, raise cache hits, shorten outputs, new prices |
+| \`comparePeriods(current, previous, pricing)\` / \`previousRange(start, end)\` / \`shiftRecords(records, ms)\` | Period-over-period comparison |
+| \`wasteSummary(records, pricing)\` / \`throughput(record)\` | Spend on errors, cancels and truncation; tokens per second |
+| \`fromOtelSpans(input)\` / \`fromOtelTrace(input)\` | OpenTelemetry spans → records / trace spans |
+| \`layoutTrace(spans, pricing)\` / \`traceToRecords(spans)\` | Agent-run rows with subtree costs; LLM steps as records |
 | \`formatTokens\` / \`formatCost\` / \`formatDuration\` / \`formatPercent\` | Formatters tuned for LLM numbers (e.g. \`$0.00042\`, \`1.2M\`) |
 
 ## Theming and dark mode
@@ -276,7 +344,7 @@ The default palette was checked with a colour-vision-deficiency validator in bot
 ## Accessibility
 
 - Every chart is a \`<figure>\` with an accessible name. It also includes a visually hidden data table, so screen readers can read every value.
-- **Keyboard:** Tab to a chart, then use ←/→ to move between points, Home/End to jump, and Esc to close the tooltip.
+- **Keyboard:** Tab to a chart, then use ←/→ to move between points, Home/End to jump, and Esc to close the tooltip. On charts that support range selection, Enter selects the focused bucket. Legend items are buttons.
 - Status is never shown by colour alone: meters pair colour with an icon and a label.
 
 ## SSR and Next.js

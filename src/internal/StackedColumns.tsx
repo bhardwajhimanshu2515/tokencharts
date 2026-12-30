@@ -1,9 +1,10 @@
 import * as React from "react";
 import { HoverBands, leftMarginFor, XLabels, YGrid } from "./axes";
-import { Empty, Frame, TipRow, TipTitle, type BaseChartProps, type LegendItem, type TableSpec } from "./Frame";
+import { Empty, Frame, TipRow, TipTitle, useHidden, type BaseChartProps, type LegendItem, type TableSpec } from "./Frame";
 import { useIndexHover } from "./hooks";
+import { MarkerGlyph, markerTip, SelectionBand, useBrush, type Marker, type Overlay } from "./marks";
 import { bandScale, linearScale, thinIndices } from "./scale";
-import { barPath } from "./shapes";
+import { barPath, linePath } from "./shapes";
 import { ink } from "./theme";
 
 export interface StackSeries {
@@ -27,23 +28,43 @@ export interface StackedColumnsProps extends BaseChartProps {
   header?: React.ReactNode;
   /** Optional horizontal reference line (e.g. a daily budget). */
   reference?: { value: number; label: string };
+  /** Spike flags and notes. */
+  markers?: Marker[];
+  /** Dashed comparison line, e.g. the previous period. */
+  overlay?: Overlay;
+  /** Drag (or press Enter on) buckets to select a range. Indices are inclusive. */
+  onRangeSelect?: (i0: number, i1: number) => void;
+  /** Highlight a range of buckets (inclusive indices); the rest are dimmed. */
+  selected?: [number, number] | null;
 }
 
 export function StackedColumns(p: StackedColumnsProps) {
   const height = p.height ?? 260;
   const n = p.categories.length;
-  const totals = p.categories.map((_, i) => p.series.reduce((a, s) => a + (s.values[i] ?? 0), 0));
+  const [hidden, toggle] = useHidden(p.series.map((s) => s.key));
+  const shown = p.series.filter((s) => !hidden.has(s.key));
+  const totals = p.categories.map((_, i) => shown.reduce((a, s) => a + (s.values[i] ?? 0), 0));
   const { index, setIndex, svgProps } = useIndexHover(n);
-  const legend: LegendItem[] = p.series.length > 1 ? p.series.map((s) => ({ label: s.label, color: s.color })) : [];
+  const brush = useBrush(!!p.onRangeSelect, p.onRangeSelect);
+  const legend: LegendItem[] = p.series.length > 1 ? p.series.map((s) => ({ key: s.key, label: s.label, color: s.color })) : [];
+  if (p.overlay) legend.push({ label: p.overlay.label, color: ink.secondary, kind: "dashed", toggle: false });
   const table: TableSpec = {
-    columns: ["Period", ...p.series.map((s) => s.label), "Total"],
-    rows: p.categories.map((c, i) => [c, ...p.series.map((s) => p.format(s.values[i] ?? 0)), p.format(totals[i]!)]),
+    columns: ["Period", ...shown.map((s) => s.label), "Total", ...(p.overlay ? [p.overlay.label] : [])],
+    rows: p.categories.map((c, i) => [
+      c,
+      ...shown.map((s) => p.format(s.values[i] ?? 0)),
+      p.format(totals[i]!),
+      ...(p.overlay ? [Number.isFinite(p.overlay.values[i]!) ? p.format(p.overlay.values[i]!) : "—"] : []),
+    ]),
   };
+  const markersAt = (i: number) => (p.markers ?? []).filter((m) => m.index === i);
 
   return (
     <Frame
       {...p}
       legend={legend}
+      hidden={hidden}
+      onToggle={p.series.length > 1 ? toggle : undefined}
       table={table}
       header={p.header}
       tooltip={null}
@@ -51,9 +72,11 @@ export function StackedColumns(p: StackedColumnsProps) {
     >
       {(width) => {
         if (n === 0) return <Empty width={width} height={height} />;
-        const maxV = Math.max(...totals, p.reference?.value ?? 0, 0);
+        const overlayMax = p.overlay ? Math.max(0, ...p.overlay.values.filter(Number.isFinite)) : 0;
+        const maxV = Math.max(...totals, p.reference?.value ?? 0, overlayMax, 0);
         const fmtAxis = p.axisFormat ?? p.format;
-        const y0 = linearScale([0, maxV || 1], [height - 24, 8], true, 4);
+        const top = (p.markers ?? []).some((m) => m.kind === "note") ? 18 : 8;
+        const y0 = linearScale([0, maxV || 1], [height - 24, top], true, 4);
         const left = leftMarginFor(y0.ticks.map(fmtAxis));
         const right = 8;
         const band = bandScale(n, [left, width - right], 0.25, 0.1);
@@ -61,28 +84,63 @@ export function StackedColumns(p: StackedColumnsProps) {
         const cx = (i: number) => band.x(i) + band.bandwidth / 2;
         const labelIdx = thinIndices(n, Math.max(2, Math.floor((width - left) / 64)));
         const hovered = index;
+        const sel = brush.dragging ?? p.selected ?? null;
+        const inSel = (i: number) => !sel || (i >= sel[0] && i <= sel[1]);
+        const pad = (band.step - band.bandwidth) / 2;
         const tip =
           hovered != null ? (
             <div>
               <TipTitle>{p.categories[hovered]}</TipTitle>
-              {[...p.series].reverse().map((s) => (
+              {[...shown].reverse().map((s) => (
                 <TipRow key={s.key} color={s.color} label={s.label} value={p.format(s.values[hovered] ?? 0)} />
               ))}
-              {p.totalLabel !== null && p.series.length > 1 && <TipRow label={p.totalLabel ?? "Total"} value={p.format(totals[hovered]!)} />}
+              {p.totalLabel !== null && shown.length > 1 && <TipRow label={p.totalLabel ?? "Total"} value={p.format(totals[hovered]!)} />}
+              {p.overlay && Number.isFinite(p.overlay.values[hovered]!) && (
+                <TipRow color={ink.secondary} kind="dashed" label={p.overlay.label} value={p.format(p.overlay.values[hovered]!)} />
+              )}
               {p.extraTip?.(hovered)}
+              {markersAt(hovered).map((m, k) => {
+                const t = markerTip(m);
+                return <TipRow key={k} color={t.color} label={t.label} value={t.value} />;
+              })}
             </div>
           ) : null;
         return (
           <>
-            <svg width={width} height={height} {...svgProps}>
+            <svg
+              width={width}
+              height={height}
+              {...svgProps}
+              style={{ ...svgProps.style, cursor: p.onRangeSelect ? "crosshair" : undefined, touchAction: p.onRangeSelect ? "none" : undefined }}
+              onPointerDown={(e) => {
+                if (!p.onRangeSelect) return;
+                (e.target as Element).releasePointerCapture?.(e.pointerId);
+                brush.down(index);
+              }}
+              onPointerUp={() => brush.up()}
+              onPointerLeave={() => {
+                brush.cancel();
+                setIndex(null);
+              }}
+              onKeyDown={(e) => {
+                if (p.onRangeSelect && e.key === "Enter" && index != null) {
+                  e.preventDefault();
+                  p.onRangeSelect(index, index);
+                  return;
+                }
+                svgProps.onKeyDown(e);
+              }}
+            >
+              {sel && <SelectionBand x0={band.x(sel[0]) - pad} x1={band.x(sel[1]) + band.bandwidth + pad} height={height - 24} />}
               <YGrid y={y0} x0={left} x1={width - right} format={fmtAxis} />
               {p.categories.map((_, i) => {
                 let acc = 0;
                 const x = cx(i) - bw / 2;
-                const visible = p.series.filter((s) => (s.values[i] ?? 0) > 0);
+                const visible = shown.filter((s) => (s.values[i] ?? 0) > 0);
+                const dim = (hovered != null && hovered !== i) || !inSel(i);
                 return (
-                  <g key={i} opacity={hovered == null || hovered === i ? 1 : 0.45}>
-                    {p.series.map((s) => {
+                  <g key={i} opacity={dim ? 0.4 : 1}>
+                    {shown.map((s) => {
                       const v = s.values[i] ?? 0;
                       if (v <= 0) return null;
                       const yTop = y0(acc + v);
@@ -97,6 +155,17 @@ export function StackedColumns(p: StackedColumnsProps) {
                   </g>
                 );
               })}
+              {p.overlay && (
+                <path
+                  aria-hidden
+                  d={linePath(p.overlay.values.map((v, i) => [cx(i), Number.isFinite(v) ? y0(v) : NaN]))}
+                  fill="none"
+                  stroke={ink.secondary}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  strokeLinejoin="round"
+                />
+              )}
               {p.reference && (
                 <g aria-hidden>
                   <line
@@ -113,6 +182,9 @@ export function StackedColumns(p: StackedColumnsProps) {
                   </text>
                 </g>
               )}
+              {(p.markers ?? []).map((m, k) =>
+                m.index >= 0 && m.index < n ? <MarkerGlyph key={k} m={m} x={cx(m.index)} yTop={y0(totals[m.index]!)} height={height - 24} /> : null,
+              )}
               <XLabels items={labelIdx.map((i) => ({ x: cx(i), label: p.axisLabels[i]! }))} y={height - 6} />
               <HoverBands
                 count={n}
@@ -120,7 +192,10 @@ export function StackedColumns(p: StackedColumnsProps) {
                 step={band.step}
                 top={0}
                 height={height - 24}
-                onHover={(i) => setIndex(i)}
+                onHover={(i) => {
+                  setIndex(i);
+                  brush.move(i);
+                }}
                 onLeave={() => setIndex(null)}
               />
             </svg>

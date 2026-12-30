@@ -2,6 +2,7 @@ import * as React from "react";
 import { groupBy, percentile, topGroups, type Group, type GroupKey } from "../core/aggregate";
 import { formatCost, formatDuration, formatTokens } from "../core/format";
 import { totalTokens } from "../core/normalize";
+import type { UsageRecord } from "../core/types";
 import { leftMarginFor, textWidth } from "../internal/axes";
 import { Empty, Frame, TipRow, TipTitle, type BaseChartProps } from "../internal/Frame";
 import { useIndexHover } from "../internal/hooks";
@@ -22,6 +23,12 @@ export interface CostByModelChartProps extends BaseChartProps, DataProps, Curren
   limit?: number;
   /** Bar colour. */
   color?: string;
+  /** Records of a comparison period: each bar gets its change, e.g. "▲ 12%". */
+  previous?: UsageRecord[];
+  /** Called when a bar is clicked (e.g. to filter a dashboard). */
+  onSelect?: (key: string) => void;
+  /** Highlight one bar; the others are dimmed. */
+  selected?: string | null;
 }
 
 /**
@@ -35,10 +42,14 @@ export function CostByModelChart({
   metric = "cost",
   limit = 8,
   color = series(0),
+  previous,
+  onSelect,
+  selected,
   currency,
   locale,
   ...rest
 }: CostByModelChartProps) {
+  const prevByKey = React.useMemo(() => (previous ? new Map(groupBy(previous, by, pricing).map((g) => [g.key, g])) : undefined), [previous, by, pricing]);
   const groups = React.useMemo(() => {
     const g = groupBy(data, by, pricing);
     const folded = metric === "cost" ? topGroups(g, limit) : g;
@@ -51,21 +62,37 @@ export function CostByModelChart({
   const height = rest.height ?? Math.max(60, groups.length * rowH + 28);
   const { index, setIndex, svgProps } = useIndexHover(groups.length);
   const total = groups.reduce((a, g) => a + value(g, metric), 0);
+  const deltaOf = (g: Group): number | undefined => {
+    const pg = prevByKey?.get(g.key);
+    if (!pg) return undefined;
+    const pv = value(pg, metric);
+    return pv ? (value(g, metric) - pv) / pv : undefined;
+  };
+  const deltaText = (d: number) => `${d >= 0 ? "▲" : "▼"} ${Math.abs(d * 100).toFixed(Math.abs(d) < 0.1 ? 1 : 0)}%`;
+  // cost, latency, unit cost: up is bad; tokens/requests: neutral
+  const goodWhenDown = metric !== "tokens" && metric !== "requests";
 
   return (
     <Frame
       {...rest}
       defaultAria={`${METRIC_LABEL[metric]} by ${typeof by === "string" ? by.replace("tag:", "") : "group"}`}
       table={{
-        columns: ["Name", METRIC_LABEL[metric], "Cost", "Tokens", "Requests"],
-        rows: groups.map((g) => [g.key, fmt(value(g, metric)), formatCost(g.cost, { currency, locale }), formatTokens(totalTokens(g.usage)), g.requests]),
+        columns: ["Name", METRIC_LABEL[metric], "Cost", "Tokens", "Requests", ...(prevByKey ? ["Change"] : [])],
+        rows: groups.map((g) => [
+          g.key,
+          fmt(value(g, metric)),
+          formatCost(g.cost, { currency, locale }),
+          formatTokens(totalTokens(g.usage)),
+          g.requests,
+          ...(prevByKey ? [deltaOf(g) != null ? deltaText(deltaOf(g)!) : "new"] : []),
+        ]),
       }}
     >
       {(width) => {
         if (!groups.length) return <Empty width={width} height={height} />;
         const labels = groups.map((g) => g.key);
         const left = Math.min(width * 0.38, leftMarginFor(labels, 12, 60));
-        const maxLabel = Math.max(...groups.map((g) => textWidth(fmt(value(g, metric)), 12)));
+        const maxLabel = Math.max(...groups.map((g) => textWidth(fmt(value(g, metric)), 12) + (prevByKey ? textWidth(" ▲ 100%", 11) + 8 : 0)));
         const right = maxLabel + 14;
         const x = linearScale([0, Math.max(...groups.map((g) => value(g, metric))) || 1], [left, width - right], false);
         const plotH = groups.length * rowH;
@@ -81,7 +108,14 @@ export function CostByModelChart({
                 const w = Math.max(v > 0 ? 2 : 0, x(v) - left);
                 const name = truncate(g.key, left - 12, 12);
                 return (
-                  <g key={g.key} opacity={hovered == null || hovered === i ? 1 : 0.5} onPointerEnter={() => setIndex(i)} onPointerMove={() => setIndex(i)}>
+                  <g
+                    key={g.key}
+                    opacity={(hovered == null || hovered === i) && (!selected || selected === g.key) ? 1 : 0.45}
+                    onPointerEnter={() => setIndex(i)}
+                    onPointerMove={() => setIndex(i)}
+                    onClick={onSelect && g.key !== "Other" ? () => onSelect(g.key) : undefined}
+                    style={{ cursor: onSelect && g.key !== "Other" ? "pointer" : undefined }}
+                  >
                     <rect x={0} y={i * rowH} width={width} height={rowH} fill="transparent" />
                     <text x={left - 10} y={yMid} dy="0.35em" textAnchor="end" fontSize={12} fill={ink.primary}>
                       <title>{g.key}</title>
@@ -90,6 +124,18 @@ export function CostByModelChart({
                     <path d={barPath(left, yMid - bh / 2, w, bh, "right")} fill={g.key === "Other" ? ink.other : color} />
                     <text x={left + w + 6} y={yMid} dy="0.35em" fontSize={12} fill={ink.primary} style={{ fontVariantNumeric: "tabular-nums" }}>
                       {fmt(v)}
+                      {prevByKey &&
+                        (() => {
+                          const d = deltaOf(g);
+                          if (d == null) return g.key === "Other" ? null : <tspan dx={8} fontSize={11} fill={ink.secondary}>new</tspan>;
+                          const bad = goodWhenDown ? d > 0 : undefined;
+                          const fill = Math.abs(d) < 0.0005 || bad === undefined ? ink.secondary : bad ? "var(--tc-delta-bad, #b42318)" : "var(--tc-delta-good, #006c10)";
+                          return (
+                            <tspan dx={8} fontSize={11} fontWeight={600} fill={fill}>
+                              {deltaText(d)}
+                            </tspan>
+                          );
+                        })()}
                     </text>
                   </g>
                 );
@@ -103,6 +149,9 @@ export function CostByModelChart({
                 <TipRow label="Tokens" value={formatTokens(totalTokens(groups[hovered]!.usage))} />
                 <TipRow label="Requests" value={groups[hovered]!.requests.toLocaleString("en-US")} />
                 {groups[hovered]!.latencies.length > 0 && <TipRow label="p50 latency" value={formatDuration(percentile(groups[hovered]!.latencies, 50))} />}
+                {prevByKey?.get(groups[hovered]!.key) && (
+                  <TipRow label={`Previous ${METRIC_LABEL[metric].toLowerCase()}`} value={fmt(value(prevByKey.get(groups[hovered]!.key)!, metric))} />
+                )}
               </TooltipAt>
             )}
           </>

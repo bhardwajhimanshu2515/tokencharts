@@ -2,10 +2,11 @@
 
 **React charts for LLM token usage and cost.**
 
-Token stacks, spend over time, cost by model, budgets, context windows, rate limits, prompt-cache savings, latency percentiles and more. Pass in the `usage` object you already get back from OpenAI, Anthropic, Gemini, Bedrock or the Vercel AI SDK.
+Token stacks, spend over time, cost by model, budgets, context windows, rate limits, prompt-cache savings, latency percentiles, agent-run waterfalls, "what if" cost simulations, spike detection and more. Pass in the `usage` object you already get back from OpenAI, Anthropic, Gemini, Bedrock or the Vercel AI SDK, or your OpenTelemetry traces.
 
 - **Made for LLM data.** Splits fresh input, cache reads, cache writes, output and reasoning tokens correctly for every provider. You no longer have to remember which totals include what.
-- **Cost math included.** Per-model pricing with prefix matching, cache savings, unit cost, spend forecasts and budget burn.
+- **Cost math included.** Per-model pricing with prefix matching, cache savings, unit cost, spend forecasts, budget burn, wasted spend and "what if" scenarios.
+- **Linked and interactive.** Drag to zoom, click to filter, toggle series, flag spikes, annotate deploys, compare with last period.
 - **No chart library.** Plain SVG + React. Works with SSR, Next.js App Router, light and dark mode, keyboard and screen readers.
 - **Framework-free core.** All the data helpers live in `tokencharts/core` with zero dependencies, for use on the server or in other UI libraries.
 
@@ -17,7 +18,7 @@ Token stacks, spend over time, cost by model, budgets, context windows, rate lim
 
 [Install](#install) · [Quick start](#quick-start) · [Your data](#your-data) · [Charts](#charts) · [Data helpers](#data-helpers) · [Theming](#theming-and-dark-mode) · [Accessibility](#accessibility) · [License](#license)
 
-Charts: [UsageSummary](#usagesummary) · [TokenUsageChart](#tokenusagechart) · [CostOverTimeChart](#costovertimechart--stacked-by-model) · [CostOverTimeChart](#costovertimechart--cumulative-with-budget-and-forecast) · [CostByModelChart](#costbymodelchart) · [TokenBreakdownChart](#tokenbreakdownchart) · [BudgetGauge](#budgetgauge) · [ContextWindowMeter](#contextwindowmeter) · [RateLimitMeter](#ratelimitmeter) · [CacheEfficiencyChart](#cacheefficiencychart) · [CostHistogram](#costhistogram) · [LatencyChart](#latencychart) · [UnitCostChart](#unitcostchart) · [ModelComparisonChart](#modelcomparisonchart) · [UsageHeatmap](#usageheatmap) · [Sparkline](#sparkline) · [UsageDashboard](#usagedashboard)
+Charts: [UsageSummary](#usagesummary) · [TokenUsageChart](#tokenusagechart) · [CostOverTimeChart](#costovertimechart--stacked-by-model) · [CostOverTimeChart](#costovertimechart--cumulative-with-budget-and-forecast) · [CostByModelChart](#costbymodelchart) · [TokenBreakdownChart](#tokenbreakdownchart) · [BudgetGauge](#budgetgauge) · [ContextWindowMeter](#contextwindowmeter) · [RateLimitMeter](#ratelimitmeter) · [CacheEfficiencyChart](#cacheefficiencychart) · [CostHistogram](#costhistogram) · [LatencyChart](#latencychart) · [UnitCostChart](#unitcostchart) · [ModelComparisonChart](#modelcomparisonchart) · [UsageHeatmap](#usageheatmap) · [Sparkline](#sparkline) · [TraceWaterfall](#tracewaterfall) · [CostSimulatorChart](#costsimulatorchart) · [CostOverTimeChart](#costovertimechart--spikes-notes-and-last-period) · [CostTreemap](#costtreemap) · [CostFlowChart](#costflowchart) · [CostByModelChart](#costbymodelchart--vs-last-period) · [WasteChart](#wastechart) · [LatencyChart](#latencychart--throughput) · [LiveUsageChart](#liveusagechart) · [UsageDashboard](#usagedashboard)
 
 ## Install
 
@@ -70,6 +71,8 @@ interface UsageRecord {
   ttftMs?: number;              // time to first token
   requests?: number;            // if one record is a pre-aggregated bucket (default 1)
   tags?: Record<string, string>; // anything to group by: team, user, feature, api key…
+  status?: "ok" | "error" | "cancelled" | "truncated"; // for WasteChart (default "ok")
+  attempt?: number;             // 2+ for retries
 }
 
 interface TokenUsage {          // non-overlapping parts: they add up to the total
@@ -95,6 +98,19 @@ normalizeUsage(geminiResponse.usageMetadata); // promptTokenCount, cachedContent
 normalizeUsage(bedrockConverse.usage);        // inputTokens, cacheReadInputTokens, cacheWriteInputTokens
 normalizeUsage(aiSdkResult.usage);            // AI SDK v5 flat fields and v6+ inputTokenDetails / outputTokenDetails
 ```
+
+### From OpenTelemetry: `fromOtelSpans` and `fromOtelTrace`
+
+Already tracing LLM calls with OpenTelemetry (or a tool built on it, such as OpenLLMetry, OpenInference, Langfuse, Laminar or Arize)? Point tokencharts at the spans. It reads the GenAI semantic conventions (`gen_ai.usage.*`, including the cache and reasoning counts and the older `prompt_tokens` names) and OpenInference (`llm.token_count.*`), from an OTLP/JSON export, OTLP spans, OpenTelemetry JS `ReadableSpan`s or plain objects.
+
+```ts
+import { fromOtelSpans, fromOtelTrace } from "tokencharts";
+
+const records = fromOtelSpans(otlpJson);           // every LLM call → UsageRecord[]
+const spans = fromOtelTrace(otlpJson, { traceId }); // one run, tools and agents included → <TraceWaterfall>
+```
+
+Input totals are split into fresh input, cache reads and cache writes. Errors become `status: "error"`, a `length` finish reason becomes `"truncated"`, and the provider, operation, agent and service name become tags.
 
 All time bucketing is in **UTC**, matching provider dashboards.
 
@@ -465,9 +481,230 @@ const daily = bucketByTime(records, { pricing }).map((b) => b.cost);
 | `values` | Numbers to plot |
 | `width, height, color, area` | Appearance |
 
+### TraceWaterfall
+
+One agent run on a timeline: every LLM call, tool call and sub-agent, what each one cost, and the most expensive step in red. The light part of an LLM bar is the wait for the first token. Feed it your own spans or OpenTelemetry traces with fromOtelTrace.
+
+![TraceWaterfall](docs/images/trace-waterfall.png)
+
+<details><summary>Hover / keyboard tooltip</summary>
+
+![TraceWaterfall with tooltip](docs/images/trace-waterfall-hover.png)
+
+</details>
+
+```tsx
+<TraceWaterfall
+  title="Support agent run"
+  spans={trace}            // or fromOtelTrace(otlpJson)
+  pricing={pricing}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `spans` | `TraceSpan[]`: `{ id, parentId?, name, kind?, start, end, model?, usage?, cost?, status?, ttftMs? }` |
+| `pricing` | Prices for LLM spans without their own `cost` |
+| `highlightMostExpensive` | Mark the priciest step in red (default true) |
+| `onSpanClick` | Called with the span when a row is clicked |
+
+### CostSimulatorChart
+
+What would last month have cost if…? Replays your real traffic with other models, a higher cache hit rate, shorter answers or new prices.
+
+![CostSimulatorChart](docs/images/cost-simulator.png)
+
+<details><summary>Hover / keyboard tooltip</summary>
+
+![CostSimulatorChart with tooltip](docs/images/cost-simulator-hover.png)
+
+</details>
+
+```tsx
+<CostSimulatorChart
+  title="What if…"
+  data={records}
+  pricing={pricing}
+  scenarios={[
+    { label: "Move 60% of gpt-4.1 to gpt-4.1-mini",
+      switchModel: { "gpt-4.1": "gpt-4.1-mini" }, share: 0.6 },
+    { label: "Cache hit rate 80%", cacheHitRate: 0.8 },
+    { label: "Answers 25% shorter", outputScale: 0.75 },
+    { label: "Sonnet → Haiku for support-bot",
+      switchModel: { "claude-sonnet-4": "claude-haiku-3.5" },
+      filter: (r) => r.tags?.team === "support-bot" },
+    { label: "Everything on o4-mini", switchModel: () => "o4-mini" },
+  ]}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `scenarios` | `{ label, switchModel?, share?, cacheHitRate?, outputScale?, pricing?, filter? }[]` |
+| `baselineLabel` | Label of the actual-spend bar (default "Current") |
+
+### CostOverTimeChart — spikes, notes and last period
+
+Unusual jumps are flagged automatically and blamed on the model behind them. Add your own notes (deploys, prompt changes) and a dashed line for the previous period.
+
+![CostOverTimeChart — spikes, notes and last period](docs/images/cost-spikes.png)
+
+<details><summary>Hover / keyboard tooltip</summary>
+
+![CostOverTimeChart — spikes, notes and last period with tooltip](docs/images/cost-spikes-hover.png)
+
+</details>
+
+```tsx
+<CostOverTimeChart
+  title="Daily spend"
+  data={records}
+  pricing={pricing}
+  spikes                          // or { threshold: 3, by: "tag:team" }
+  previous={lastMonth}
+  previousLabel="October"
+  annotations={[
+    { at: Date.UTC(2026, 10, 12), label: "Prompt caching on" },
+  ]}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `spikes` | `true` or `{ threshold, window, minRatio, by }`: flag unusual jumps and name the model (or tag) behind them |
+| `annotations` | `{ at, label, color? }[]`: notes on the time axis |
+| `previous, previousLabel` | Dashed line for a comparison period, aligned bucket by bucket |
+| `onRangeSelect, selectedRange` | Drag to select a range; highlight one (also on `TokenUsageChart`) |
+
+### CostTreemap
+
+Spend as nested boxes: each team, and the models it pays for. Group by any tag (feature, user, API key) or by model.
+
+![CostTreemap](docs/images/cost-treemap.png)
+
+```tsx
+<CostTreemap
+  title="Spend by team and model"
+  data={records}
+  pricing={pricing}
+  by={["tag:team", "model"]}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `by` | One key or two for nested boxes, e.g. `["tag:team", "model"]` |
+| `metric` | `cost` (default) or `tokens` |
+| `onSelect` | Called with the group keys of a clicked box |
+
+### CostFlowChart
+
+Follow the money: from the team that spent it, through the model, to the kind of tokens it bought.
+
+![CostFlowChart](docs/images/cost-flow.png)
+
+```tsx
+<CostFlowChart
+  title="Where the money flows"
+  data={records}
+  pricing={pricing}
+  levels={["tag:team", "model", "tokenKind"]}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `levels` | Columns left to right: group keys, with `"tokenKind"` allowed as the last one |
+| `limit` | Max nodes per column before “Other” (default 7) |
+
+### CostByModelChart — vs last period
+
+Pass the previous period to see what grew and what shrank. Cost going up shows in red.
+
+![CostByModelChart — vs last period](docs/images/period-compare.png)
+
+```tsx
+<CostByModelChart
+  title="Cost by team, vs October"
+  data={records}
+  previous={lastMonth}
+  pricing={pricing}
+  by="tag:team"
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `previous` | Records for the comparison period; adds a change per bar |
+| `onSelect, selected` | Click a bar to filter; highlight one |
+
+### WasteChart
+
+Spend that bought nothing: billed errors, cancelled streams and answers cut off at max tokens. Set status (and attempt for retries) on your records.
+
+![WasteChart](docs/images/waste.png)
+
+```tsx
+// on each record: status: "ok" | "error" | "cancelled" | "truncated", attempt?: number
+<WasteChart
+  title="Wasted spend"
+  data={records}
+  pricing={pricing}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `data, pricing` | Records with `status` (`ok` `error` `cancelled` `truncated`) and optional `attempt` |
+| `labels` | Rename reasons, e.g. `{ truncated: "Hit max_tokens" }` |
+
+### LatencyChart — throughput
+
+Generation speed in output tokens per second, after the first token. p10 shows your slowest calls.
+
+![LatencyChart — throughput](docs/images/throughput.png)
+
+```tsx
+<LatencyChart
+  title="Output tokens per second"
+  data={records}
+  granularity="day"
+  metric="throughput"
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `metric` | `"throughput"`: (output + reasoning tokens) ÷ (latency − TTFT) |
+| `percentiles` | Default `[50, 10]` for throughput |
+
+### LiveUsageChart
+
+The last five minutes in 10-second bars that scroll as calls stream in, with tokens/sec, spend per minute and time to first token. Pair it with useLiveUsage.
+
+![LiveUsageChart](docs/images/live.png)
+
+```tsx
+const live = useLiveUsage();                 // rolling 5-minute window
+useEffect(() => socket.on("llm-call", live.push), []);
+
+<LiveUsageChart
+  title="Right now"
+  data={live.records}
+  pricing={pricing}
+/>
+```
+
+| Prop | Description |
+| --- | --- |
+| `windowMs, bucketMs` | History shown and bar size (default 5 min, 10 s) |
+| `metric` | `tokens` (stacked by type), `cost` or `requests` |
+| `now, paused` | Freeze or stop the clock |
+| `useLiveUsage({ windowMs, max })` | Hook that keeps a rolling window: `{ records, push, clear }` |
+
 ### UsageDashboard
 
-The main charts together on one page. Use it as-is or as a starting point.
+The main charts together on one page, linked: drag across Spend or Tokens to zoom every panel to those days, click a model to filter by it, click a legend item to hide it. Use it as-is or as a starting point.
 
 ![UsageDashboard](docs/images/dashboard.png)
 
@@ -477,6 +714,7 @@ The main charts together on one page. Use it as-is or as a starting point.
   previous={lastMonth}
   pricing={pricing}
   budget={{ amount: 400, periodStart: Date.UTC(2026, 10, 1), periodEnd: Date.UTC(2026, 11, 1) }}
+  annotations={[{ at: Date.UTC(2026, 10, 12), label: "Prompt caching on" }]}
 />
 ```
 
@@ -485,6 +723,9 @@ The main charts together on one page. Use it as-is or as a starting point.
 | `data, pricing, previous` | As above |
 | `budget` | `{ amount, periodStart, periodEnd, now? }` adds the gauge |
 | `granularity` | Bucket size for the time charts |
+| `interactive` | Linked zoom and filtering (default true) |
+| `filter, onFilterChange` | Control the `{ range, model }` filter yourself, e.g. to sync it with the URL |
+| `annotations, spikes` | Notes on the time charts; spike flags on Spend (default on) |
 
 ## Data helpers
 
@@ -502,6 +743,12 @@ Everything the charts use is exported, from `tokencharts` or dependency-free fro
 | `filterRange(records, { start, end })` | Records in a time range |
 | `projectSpend(spent, periodStart, periodEnd, now)` | Straight-line end-of-period forecast |
 | `percentile(values, p)` / `histogram(values, bins, { log })` | Distribution helpers |
+| `detectSpikes(records, { granularity, metric, by })` / `findSpikes(values)` | Unusual jumps (robust z-score) and the model or tag behind each |
+| `simulateCost(records, pricing, scenario)` | Re-price real traffic: switch models, raise cache hits, shorten outputs, new prices |
+| `comparePeriods(current, previous, pricing)` / `previousRange(start, end)` / `shiftRecords(records, ms)` | Period-over-period comparison |
+| `wasteSummary(records, pricing)` / `throughput(record)` | Spend on errors, cancels and truncation; tokens per second |
+| `fromOtelSpans(input)` / `fromOtelTrace(input)` | OpenTelemetry spans → records / trace spans |
+| `layoutTrace(spans, pricing)` / `traceToRecords(spans)` | Agent-run rows with subtree costs; LLM steps as records |
 | `formatTokens` / `formatCost` / `formatDuration` / `formatPercent` | Formatters tuned for LLM numbers (e.g. `$0.00042`, `1.2M`) |
 
 ## Theming and dark mode
@@ -529,7 +776,7 @@ The default palette was checked with a colour-vision-deficiency validator in bot
 ## Accessibility
 
 - Every chart is a `<figure>` with an accessible name. It also includes a visually hidden data table, so screen readers can read every value.
-- **Keyboard:** Tab to a chart, then use ←/→ to move between points, Home/End to jump, and Esc to close the tooltip.
+- **Keyboard:** Tab to a chart, then use ←/→ to move between points, Home/End to jump, and Esc to close the tooltip. On charts that support range selection, Enter selects the focused bucket. Legend items are buttons.
 - Status is never shown by colour alone: meters pair colour with an icon and a label.
 
 ## SSR and Next.js

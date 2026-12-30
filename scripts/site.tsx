@@ -20,9 +20,9 @@ function App() {
         <div className="brand">tokencharts</div>
         <h1>React charts for LLM token usage and cost</h1>
         <p className="lede">
-          Token stacks, spend over time, cost by model, budgets, context windows, rate limits, cache savings, latency
-          percentiles and more. Feed it the <code>usage</code> object from OpenAI, Anthropic, Gemini, Bedrock or the AI SDK.
-          No chart library needed.
+          Token stacks, spend over time, cost by model, budgets, agent-run waterfalls, what-if cost simulation, spike
+          detection, wasted spend, live usage and more. Feed it the <code>usage</code> object from OpenAI, Anthropic, Gemini,
+          Bedrock or the AI SDK, or your OpenTelemetry traces. No chart library needed.
         </p>
         <div className="actions">
           <code className="install">{INSTALL}</code>
@@ -32,7 +32,7 @@ function App() {
             {theme === "dark" ? "Light mode" : "Dark mode"}
           </button>
         </div>
-        <p className="note">All data on this page is generated. Model prices in the demo are placeholders, not real rates. Hover or tab into any chart.</p>
+        <p className="note">All data on this page is generated. Model prices in the demo are placeholders, not real rates. Hover or tab into any chart; drag across the dashboard to zoom.</p>
       </header>
 
       <nav className="toc" aria-label="Charts">
